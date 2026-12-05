@@ -76,12 +76,48 @@ inline std::wstring environment(const wchar_t* variable) {
     return value;
 }
 
+inline fs::path executable_directory() {
+    std::wstring buffer(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD n = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+        if (!n) return {};
+        if (n < buffer.size()) {
+            buffer.resize(n);
+            break;
+        }
+        buffer.resize(buffer.size()*2); // truncated: grow and retry
+    }
+    return fs::path(buffer).parent_path();
+}
+
+inline bool writable_directory(const fs::path& path) {
+    std::error_code ec;
+    fs::create_directories(path, ec);
+    if (!fs::is_directory(path, ec)) return false;
+    const auto probe = path / (L".probe-" + std::to_wstring(GetCurrentProcessId()));
+    { std::ofstream out(probe, std::ios::binary | std::ios::trunc); if (!out) return false; }
+    fs::remove(probe, ec);
+    return true;
+}
+
 inline fs::path directory(const wchar_t* variable, const wchar_t* kind) {
-    auto root = environment(variable);
-    if (root == L"off") return {};
-    if (root.empty()) root = environment(L"LOCALAPPDATA");
-    const fs::path path(root);
-    return path.is_absolute() ? path / L"tn_finds" / kind : fs::path{};
+    const auto setting = environment(variable);
+    if (setting == L"off") return {};
+    if (!setting.empty()) {
+        const fs::path path(setting);
+        return path.is_absolute() ? path / L"tn_finds" / kind : fs::path{}; // relative: disabled
+    }
+    // Default: one folder beside the executable, so it is easy to find and
+    // delete. A read-only install directory falls back to the user profile.
+    static const fs::path beside = [] {
+        const auto exe = executable_directory();
+        if (exe.empty()) return fs::path{};
+        auto path = exe / L"tn_finds-cache";
+        return writable_directory(path) ? path : fs::path{};
+    }();
+    if (!beside.empty()) return beside / kind;
+    const auto profile = environment(L"LOCALAPPDATA");
+    return profile.empty() ? fs::path{} : fs::path(profile) / L"tn_finds" / kind;
 }
 
 // Local Windows processes sharing a key need only one cold computation.

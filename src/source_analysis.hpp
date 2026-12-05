@@ -19,6 +19,7 @@ struct SourceAnalysisInput {
     const std::vector<float>& segment;
     const std::vector<F0Point>& f0;
     const pitch::Track& mrq_f0;
+    pitch::SourceF0 backend; // estimator used when no supplied F0 applies
     int rate, first; // segment begins here on the untrimmed source clock
     double forced_hz, mask_return;
     bool cleanup, need_rd;

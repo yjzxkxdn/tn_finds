@@ -36,7 +36,7 @@
 #include <vector>
 
 #ifndef TN_FINDS_VERSION
-#define TN_FINDS_VERSION "0.4.9"
+#define TN_FINDS_VERSION "0.4.10"
 #endif
 
 namespace {
@@ -198,7 +198,13 @@ constexpr VoiceFlag voice_flags[] = {
     {"ME", "--formant-emphasis", &tn::Options::formant_emphasis},
 };
 
-bool bare_flag(char c) { return c == 'e' || c == 'N' || c == 'u'; }
+tn::pitch::SourceF0 source_f0(std::string_view text) {
+    if (text == "fast" || text == "auto") return tn::pitch::SourceF0::Fast;
+    if (text == "nebula") return tn::pitch::SourceF0::Nebula;
+    bad("--f0-backend expects fast or nebula");
+}
+
+bool bare_flag(char c) { return c == 'e' || c == 'N' || c == 'u' || c == 'F'; }
 
 bool known_after_me(std::string_view suffix) {
     // Me has no value and can be adjacent to another flag. Do not split an
@@ -208,7 +214,11 @@ bool known_after_me(std::string_view suffix) {
         else if (bare_flag(suffix.front())) suffix.remove_prefix(1);
         else break;
     }
-    if (suffix.empty() || suffix == "Tnr" || suffix == "Tns" || suffix == "Tnc") return true;
+    // What remains may be the numeric value of a bare flag, as in MeF1 or Me1.
+    if (suffix.empty() || std::all_of(suffix.begin(), suffix.end(), [](char c) {
+            return digit(c) || c == '+' || c == '-' || c == '.';
+        })) return true;
+    if (suffix == "Tnr" || suffix == "Tns" || suffix == "Tnc") return true;
     // Reserve the other Moresampler names without implementing their effects.
     if (suffix == "Md" || suffix == "MC" || suffix == "MG" || suffix == "MD" || suffix == "Ms" || suffix == "Mm")
         return true;
@@ -243,6 +253,8 @@ void flags(std::string_view text, tn::Options& out) {
         }
         if (key == "e" && !any_digit) { out.loop = out.force_loop = false; continue; }
         if (key == "Me" && !any_digit) { out.loop = out.force_loop = true; continue; }
+        // Bare F selects the Nebula estimator, the same as F1.
+        if (key == "F" && !any_digit) { out.f0_backend = tn::pitch::SourceF0::Nebula; continue; }
         // OpenUtau's Options expressions append their option text verbatim.
         // e0/e1 and Me0/Me1 keep that choice separate from a numeric flag.
         if (key == "e" || key == "Me") {
@@ -269,7 +281,7 @@ void flags(std::string_view text, tn::Options& out) {
         }
         if (key.size() != 1) continue;
         switch (flag) {
-        case 'g': case 't': case 'b': case 'A': case 'O': case 'W': break;
+        case 'g': case 't': case 'b': case 'A': case 'O': case 'W': case 'F': break;
         default: continue;
         }
         const double v = number(text.substr(begin, i - begin), "UTAU flag " + std::string(key));
@@ -280,6 +292,10 @@ void flags(std::string_view text, tn::Options& out) {
         case 'A': out.dynamics = std::clamp(v, 0., 100.); break;
         case 'O': out.opening = std::clamp(v, -100., 100.); break;
         case 'W': out.forced_hz = forced_hz(v); break;
+        case 'F':
+            if (v == 0.) out.f0_backend = tn::pitch::SourceF0::Fast;
+            else if (v == 1.) out.f0_backend = tn::pitch::SourceF0::Nebula;
+            break;
         }
     }
 }
@@ -392,6 +408,8 @@ Job native(const Args& args) {
             if (job.f0_csv.empty()) bad("--f0 requires a nonempty path");
         } else if (option == "--no-mrq") {
             job.use_mrq = false;
+        } else if (option == "--f0-backend") {
+            o.f0_backend = source_f0(value().u8string());
         } else if (option == "--phase-lock") {
             o.phase_lock = true;
         } else if (option == "--grain-formant") {
@@ -436,7 +454,7 @@ void print_help(std::ostream& stream) {
 Usage:
   tn_finds input output note velocity flags offset length consonant cutoff volume modulation [!tempo [pitchbend]]
   tn_finds --render input.wav output.wav [options]
-  tn_finds --estimate-f0 input.wav track.csv [--no-mrq]
+  tn_finds --estimate-f0 input.wav track.csv [--no-mrq] [--f0-backend fast|nebula]
   tn_finds --write-mrq input.wav|voicebank-directory [desc.mrq]   (Nebula build)
   tn_finds --bind-mrq original.wav|voicebank-directory (Windows)
   tn_finds --help | --version
@@ -469,6 +487,9 @@ An explicit --wavtool command uses ordinary PCM overlap-add.
   --f0 TRACK.csv       Source F0 override, header time_s,f0_hz; absolute input seconds, 0=no F0 hint.
   --no-mrq             Ignore an otherwise matching MRQ. TN_FINDS_MRQ=off also affects classic calls.
                        Default MRQ entry: desc.mrq beside the input, keyed by its filename.
+  --f0-backend fast|nebula  Estimator used when no MRQ, CSV or forced F0 applies (default fast).
+                       nebula measures the whole recording, stores a desc.mrq entry beside it
+                       when none is usable, and is available only in a Nebula build. Classic F1.
   --length-ms N        Output duration, -1 keeps the duration of the selected input.
   --offset-ms N        Begin at this point in the input, default 0 ms.
   --cutoff-ms N        End trim (negative: take this many ms after offset), default 0.
@@ -529,6 +550,7 @@ void print_report(const tn::Report& r) {
         << ",\"output_samples\":" << r.output_samples << ",\"islands\":" << r.islands
         << ",\"bypass\":" << r.bypass << ",\"loop_used\":" << r.loop_used
         << ",\"analysis_cache_hit\":" << r.analysis_cache_hit
+        << ",\"mrq_written\":" << r.mrq_written
         << ",\"f0_backend\":\"" << r.f0_backend << "\"}";
     std::cout << out.str() << '\n';
 }
@@ -590,7 +612,8 @@ int run(const Args& args) {
         for (const auto& source : sources) {
             try {
                 const auto audio = tn::wav::read(source);
-                const auto track = tn::pitch::estimate_source(audio.samples, audio.sample_rate);
+                const auto track = tn::pitch::estimate_source(audio.samples, audio.sample_rate,
+                                                              tn::pitch::SourceF0::Nebula);
                 if (track.frames.empty()) { ++skipped; continue; }
                 const auto mrq = (directory || args.size() < 3)
                                      ? source.parent_path()/L"desc.mrq"
@@ -617,13 +640,24 @@ int run(const Args& args) {
         return 0;
     }
     if (command == "--estimate-f0") {
-        const bool no_mrq = args.size() == 4 && args[3] == "--no-mrq";
-        if (args.size() != 3 && !no_mrq) bad("--estimate-f0 requires input WAV and output CSV paths [--no-mrq]");
+        bool no_mrq = false;
+        auto backend = tn::pitch::SourceF0::Fast;
+        for (std::size_t i = 3; i < args.size(); ++i) {
+            const auto option = args[i].u8string();
+            if (option == "--no-mrq") no_mrq = true;
+            else if (option == "--f0-backend") {
+                if (++i == args.size()) bad("missing value for --f0-backend");
+                backend = source_f0(args[i].u8string());
+            } else bad("unknown option " + option + " for --estimate-f0");
+        }
+        if (args.size() < 3) bad("--estimate-f0 requires input WAV and output CSV paths");
+        if (backend == tn::pitch::SourceF0::Nebula && !tn::pitch::nebula_source_backend())
+            bad("the Nebula F0 estimator is not linked in this build");
         protect_mrq(args[2]);
         tn::wav::require_distinct(args[1], args[2]);
         const auto audio = tn::wav::read(args[1]);
         auto track = no_mrq ? tn::pitch::Track{} : source_mrq(args[1], audio);
-        if (track.frames.empty()) track = tn::pitch::estimate_source(audio.samples, audio.sample_rate);
+        if (track.frames.empty()) track = tn::pitch::estimate_source(audio.samples, audio.sample_rate, backend);
         if (track.frames.empty()) throw std::runtime_error("F0 analysis produced no frames");
         std::ofstream csv(args[2]);
         csv.imbue(std::locale::classic());
@@ -658,9 +692,30 @@ int run(const Args& args) {
         tn::wav::require_distinct(job.f0_csv, job.output);
         job.options.f0 = read_f0(job.f0_csv);
     }
+    if (job.options.f0_backend == tn::pitch::SourceF0::Nebula && !tn::pitch::nebula_source_backend())
+        bad("the Nebula F0 estimator is not linked in this build; "
+            "drop F1 / --f0-backend nebula or rebuild with TN_FINDS_OPENMORESAMPLER_SOURCE");
     auto audio = tn::wav::read(job.input);
     if (job.use_mrq && job.options.f0.empty() && job.options.forced_hz == 0.)
         job.options.mrq_f0 = source_mrq(job.input, audio);
+    // Nebula selected and no usable entry yet: measure once, keep the track for
+    // this render and store it beside the recording. A usable entry already
+    // returned above, so an existing trajectory is never rewritten.
+    bool stored = false;
+    if (job.use_mrq && job.options.mrq_f0.frames.empty() && job.options.f0.empty() &&
+        job.options.forced_hz == 0. && job.options.f0_backend == tn::pitch::SourceF0::Nebula) {
+        auto measured = tn::pitch::estimate_source(audio.samples, audio.sample_rate,
+                                                   tn::pitch::SourceF0::Nebula);
+        if (!measured.frames.empty()) {
+            try {
+                stored = tn::pitch::write_mrq(job.input.parent_path()/L"desc.mrq",
+                                              job.input.filename().u16string(), measured, audio.sample_rate);
+            } catch (const std::exception&) {
+                // A read-only or locked voicebank still renders; only the entry is lost.
+            }
+            job.options.mrq_f0 = std::move(measured);
+        }
+    }
 #if TN_FINDS_DUAL_ROLE
     if (!native_render) {
         const auto model = tn::prepare_note(audio.samples, audio.sample_rate, job.options);
@@ -675,7 +730,12 @@ int run(const Args& args) {
     tn::wav::require_distinct(job.input, job.output);
     if (!job.f0_csv.empty()) tn::wav::require_distinct(job.f0_csv, job.output);
     tn::wav::write(job.output, rendered, audio.sample_rate, job.pcm16);
-    if (job.report) print_report(report);
+    if (job.report) {
+        // The render consumed the track this process measured and stored.
+        report.mrq_written = stored;
+        if (stored) report.f0_backend = "nebula";
+        print_report(report);
+    }
     return 0;
 }
 

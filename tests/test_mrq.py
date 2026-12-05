@@ -272,7 +272,8 @@ def exercise(root, resampler, phrase):
     recording(source, 213)
     produce = subprocess.run([str(resampler), '--write-mrq', str(source)], cwd=root, env=env,
                              capture_output=True, timeout=60)
-    if produce.returncode != 0:
+    nebula = produce.returncode == 0
+    if not nebula:
         # Builds without the Nebula backend must refuse: their trajectory has a
         # different grid and voicing, so a desc.mrq written from it would claim
         # to be a Moresampler-compatible measure of the recording.
@@ -317,6 +318,51 @@ def exercise(root, resampler, phrase):
         struct.pack_into('<f', patched, rows[2]['trunk']+12+4*7, 321.5)
         desc.write_bytes(bytes(patched))
         assert abs([hz for _, hz in export(written/'voice.wav')][7] - 321.5) < 1e-6
+
+    # Backend selection: fast by default, Nebula through the flag or F1. A
+    # Nebula measurement is stored beside the recording, and a usable entry is
+    # reused instead of being measured or rewritten.
+    back = root/'backend'
+    back.mkdir()
+    src = back/'note.wav'
+    recording(src, 208)
+    desc = back/'desc.mrq'
+
+    def backend_render(*flags, name='backend-out.wav'):
+        path = root/name
+        report = json.loads(run(resampler, '--render', src, path, '--target-hz', 240,
+                                '--length-ms', 620, '--report', *flags))
+        return path.read_bytes(), report
+
+    _, backend = backend_render()
+    assert backend['f0_backend'] == 'standard' and not backend['mrq_written'] and not desc.exists(), backend
+    if not nebula:
+        refused = subprocess.run([str(resampler), '--render', str(src), str(root/'refused.wav'),
+                                  '--f0-backend', 'nebula'], cwd=root, env=env, capture_output=True, timeout=60)
+        assert refused.returncode != 0 and b'Nebula' in refused.stderr, refused.stderr
+    else:
+        audio, backend = backend_render('--f0-backend', 'nebula')
+        assert backend['f0_backend'] == 'nebula' and backend['mrq_written'], backend
+        assert [row['name'] for row in walk(desc.read_bytes())[1]] == [src.name]
+        mark = desc.stat().st_mtime_ns
+        again, backend = backend_render('--f0-backend', 'nebula')
+        assert again == audio and backend['f0_backend'] == 'mrq' and not backend['mrq_written'], backend
+        assert desc.stat().st_mtime_ns == mark
+
+        # A usable entry keeps its values even when Nebula is requested.
+        desc.unlink()
+        archive(desc, entry(src.name, [222.]*(N//HOP)))
+        before = desc.read_bytes()
+        model = root/'backend.model'
+        run(phrase, '--prepare-note', src, model, 'D4', 100, 'F1', 0, 620, 0, 0, 100, 0)
+        assert desc.read_bytes() == before
+        # F0 selects the fast estimator explicitly, so nothing is stored.
+        desc.unlink()
+        run(phrase, '--prepare-note', src, model, 'D4', 100, 'F0', 0, 620, 0, 0, 100, 0)
+        assert not desc.exists()
+        # F1 with no descriptor measures once and stores it beside the recording.
+        run(phrase, '--prepare-note', src, model, 'D4', 100, 'F1', 0, 620, 0, 0, 100, 0)
+        assert desc.is_file() and walk(desc.read_bytes())[1][0]['name'] == src.name
 
     assert sorted(p.name for p in bank.iterdir()) == sorted((original.name, mrq.name))
 

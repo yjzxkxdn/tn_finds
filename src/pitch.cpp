@@ -499,12 +499,17 @@ Track estimate(const std::vector<float>& x, int sr) {
 Track estimate_nebula(const std::vector<float>& x, int sr);
 #endif
 
-Track estimate_source(const std::vector<float>& x, int sr) {
+Track estimate_source(const std::vector<float>& x, int sr, SourceF0 backend) {
+    if (backend == SourceF0::Nebula) {
 #ifdef TN_FINDS_NEBULA_F0
-    return estimate_nebula(x, sr);
+        return estimate_nebula(x, sr);
 #else
-    return estimate(x, sr);
+        (void)x;
+        (void)sr;
+        return {};
 #endif
+    }
+    return estimate(x, sr);
 }
 
 bool nebula_source_backend() {

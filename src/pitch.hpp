@@ -26,13 +26,17 @@ struct Island {
 // Invalid rates and empty input return an empty track.
 Track estimate(const std::vector<float>& x, int sr);
 
-// Automatic source F0. Nebula builds use its native source grid; other builds
-// call estimate().
-Track estimate_source(const std::vector<float>& x, int sr);
+// Estimator for automatic source F0. Fast is estimate() on the OTO segment.
+// Nebula is OpenMoresampler's native whole-recording grid and voicing, and is
+// only linked into a build configured with TN_FINDS_OPENMORESAMPLER_SOURCE.
+enum class SourceF0 { Fast, Nebula };
 
-// Which of the two estimate_source paths this build links. Callers that need
-// Moresampler-compatible output (a desc.mrq trajectory) must check this: only
-// the Nebula grid and voicing match what the other resamplers expect.
+// Automatic source F0 from the requested estimator. Nebula returns an empty
+// track when this build does not link it.
+Track estimate_source(const std::vector<float>& x, int sr, SourceF0 backend);
+
+// True when this build links the Nebula estimator. Only its grid and voicing
+// match what other resamplers expect in a desc.mrq trajectory.
 bool nebula_source_backend();
 
 // Continue a phase clock through unsupported spans with zero confidence.

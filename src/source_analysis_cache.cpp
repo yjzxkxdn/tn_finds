@@ -43,16 +43,18 @@ static_assert(sizeof(Layout) == 56 && sizeof(Header) == 128);
 
 bool analysis_key(const Sha256& sha, Digest& key, const SourceAnalysisInput& in) {
     const auto* pcm = &in.segment;
-#ifdef TN_FINDS_NEBULA_F0
-    // For automatic Nebula, even samples outside the OTO segment can affect
-    // the native pitch lattice. Supplied F0 and the standard backend are local.
-    if (in.f0.empty() && in.mrq_f0.frames.empty() && in.forced_hz == 0.) pcm = &in.recording;
-#endif
+    // The backend only matters when it supplies the pitch. For automatic
+    // Nebula, even samples outside the OTO segment can affect the native
+    // lattice; supplied F0 and the fast backend are local.
+    const bool automatic = in.f0.empty() && in.mrq_f0.frames.empty() && in.forced_hz == 0.;
+    const bool nebula = automatic && in.backend == pitch::SourceF0::Nebula;
+    if (nebula) pcm = &in.recording;
     const auto first = static_cast<std::uint32_t>(in.first);
     const auto& mrq = in.mrq_f0;
     const std::array<std::uint32_t, 9> dims{
         static_cast<std::uint32_t>(in.rate), first, first+static_cast<std::uint32_t>(in.segment.size()),
-        static_cast<std::uint32_t>(in.cleanup) | (static_cast<std::uint32_t>(in.need_rd) << 1),
+        static_cast<std::uint32_t>(in.cleanup) | (static_cast<std::uint32_t>(in.need_rd) << 1) |
+            (static_cast<std::uint32_t>(nebula) << 2),
         static_cast<std::uint32_t>(in.f0.size()), static_cast<std::uint32_t>(pcm->size()),
         static_cast<std::uint32_t>(mrq.frames.empty() ? 0 : in.recording.size()),
         static_cast<std::uint32_t>(mrq.frames.empty() ? 0 : mrq.step), static_cast<std::uint32_t>(mrq.frames.size())};

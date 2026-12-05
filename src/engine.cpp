@@ -146,15 +146,14 @@ pitch::Track source_track(const detail::SourceAnalysisInput& in) {
         return rebase_source_track(in.mrq_f0, start, x.size());
     }
     if (in.f0.empty() && in.forced_hz == 0) {
-#ifdef TN_FINDS_NEBULA_F0
-        // OpenMoresampler estimates on the complete recording. Rebase the
-        // resulting F0 to the OTO analysis buffer in source samples.
-        auto track = pitch::estimate_source(in.recording, sr);
-        if (start == 0 && x.size() == in.recording.size()) return track;
-        return rebase_source_track(track, start, x.size());
-#else
+        if (in.backend == pitch::SourceF0::Nebula) {
+            // OpenMoresampler estimates on the complete recording. Rebase the
+            // resulting F0 to the OTO analysis buffer in source samples.
+            auto track = pitch::estimate_source(in.recording, sr, pitch::SourceF0::Nebula);
+            if (start == 0 && x.size() == in.recording.size()) return track;
+            return rebase_source_track(track, start, x.size());
+        }
         return pitch::estimate(x, sr);
-#endif
     }
     pitch::Track tr;
     tr.step = std::max(1, static_cast<int>(std::lround(sr * .0025)));
@@ -195,12 +194,9 @@ detail::SourceAnalysis analyze_source(const detail::SourceAnalysisInput& in) {
         a.clock = std::move(anchors);
         return a;
     }
-#ifdef TN_FINDS_NEBULA_F0
-    // Nebula and MRQ both provide the voicing and frequency of each frame.
-    const bool bridge = !supplied;
-#else
-    const bool bridge = mrq;
-#endif
+    // Nebula and MRQ both provide the voicing and frequency of each frame, so
+    // their grid is already the trial clock. The fast estimator only seeds it.
+    const bool bridge = mrq || (in.backend == pitch::SourceF0::Nebula && !supplied);
     // The bridged clock only supplies phase continuity through UV spans.
     // The original track still supplies the separator's voicing evidence.
     a.clock = bridge ? pitch::bridge_clock(anchors) : pitch::candidate_clock(x, sr, anchors, supplied);
@@ -929,9 +925,11 @@ static std::vector<float> render_impl(const std::vector<float>& input, int sr, c
     validate(input, sr, o);
     Report result;
     result.input_samples = input.size();
-#ifdef TN_FINDS_NEBULA_F0
-    result.f0_backend = "nebula";
-#endif
+    // Only the requested estimator changes the reported backend; an MRQ, CSV
+    // or forced track overrides it below.
+    if (o.mrq_f0.frames.empty() && o.f0.empty() && o.forced_hz == 0. &&
+        o.f0_backend == pitch::SourceF0::Nebula)
+        result.f0_backend = "nebula";
     const double ms = sr / 1000.;
     const double ni = static_cast<double>(input.size());
     const double start = std::round(std::min(ni, o.offset_ms * ms));
@@ -984,8 +982,9 @@ static std::vector<float> render_impl(const std::vector<float>& input, int sr, c
     if (!o.mrq_f0.frames.empty()) result.f0_backend = "mrq";
     else if (!o.f0.empty()) result.f0_backend = "csv";
     else if (o.forced_hz != 0.) result.f0_backend = "forced";
-    const detail::SourceAnalysisInput analysis_input{input, x, o.f0, o.mrq_f0, sr, analysis_first, o.forced_hz,
-                                                     o.mask_return, resynthesize, o.tension != 0. || source_filter};
+    const detail::SourceAnalysisInput analysis_input{input, x, o.f0, o.mrq_f0, o.f0_backend, sr, analysis_first,
+                                                     o.forced_hz, o.mask_return, resynthesize,
+                                                     o.tension != 0. || source_filter};
 #ifdef TN_FINDS_ANALYSIS_CACHE_ID
     const auto analysis = detail::cached_source_analysis(analysis_input, analyze_source, result.analysis_cache_hit);
 #else

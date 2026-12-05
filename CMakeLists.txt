@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 cmake_minimum_required(VERSION 3.16)
-project(tn_finds VERSION 0.4.9 LANGUAGES CXX)
+project(tn_finds VERSION 0.4.10 LANGUAGES CXX)
 
 add_library(tn_finds_engine STATIC src/engine.cpp src/pitch.cpp src/formant.cpp src/glottal.cpp
     src/harmonic_phase.cpp src/harmonic_mask.cpp src/harmonic_ridges.cpp src/harmonic_synth.cpp)
